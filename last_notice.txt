@@ -1,1 +1,3 @@
-Related to revised Schedule of Diploma 3rd Semester (2024-2027 Batch) and 5th Semester (2023-2026 Batch) viva – voce
+requests
+beautifulsoup4
+python-telegram-bot==13.15
