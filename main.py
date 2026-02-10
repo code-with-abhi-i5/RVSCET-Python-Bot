@@ -1,104 +1,76 @@
 import requests
 from bs4 import BeautifulSoup
+from telegram import Bot
+import os
 import time
-import json
-import sys
-import threading
+from datetime import datetime
 
-# === SETTINGS ===
-NOTICE_URL = "https://www.rvscollege.ac.in/notification/"
-TELEGRAM_TOKEN = "8162038277:AAGbfXZlKiKXD0CZgpyz44jqBwfF1kJQEWM"
+# ✅ Your Bot Token & Chat ID
+BOT_TOKEN = "8162038277:AAGbfXZlKiKXD0CZgpyz44jqBwfF1kJQEWM"
 CHAT_ID = "6031995167"
-CHECK_INTERVAL = 300  # seconds (5 minutes)
-LAST_NOTICE_FILE = "last_notices.json"
+URL = "https://rvscollege.ac.in/notification/"
 
-# === FUNCTIONS ===
-def get_notices():
-    r = requests.get(NOTICE_URL, timeout=10)
-    r.raise_for_status()
-    soup = BeautifulSoup(r.text, "html.parser")
-    notices = []
-    for li in soup.select("div.inner-content ul li"):
-        text = li.get_text(strip=True)
-        link = li.find("a")
-        href = link["href"] if link else ""
-        notices.append((text, href))
-    return notices
+bot = Bot(token=BOT_TOKEN)
 
-
-def load_last():
+def check_notice():
     try:
-        with open(LAST_NOTICE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return []
+        response = requests.get(URL)
+        soup = BeautifulSoup(response.text, "html.parser")
 
+        table = soup.find("table")
+        rows = table.find_all("tr")
 
-def save_last(lst):
-    with open(LAST_NOTICE_FILE, "w", encoding="utf-8") as f:
-        json.dump(lst, f, ensure_ascii=False, indent=2)
+        first_notice = rows[1]  # first row is latest notice
+        cols = first_notice.find_all("td")
 
+        date = cols[1].text.strip()
+        title = cols[2].text.strip()
+        pdf_link = cols[3].find("a")["href"]
 
-def send_telegram(msg):
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    data = {"chat_id": CHAT_ID, "text": msg}
-    try:
-        requests.post(url, data=data, timeout=10).raise_for_status()
+        if not pdf_link.startswith("http"):
+            pdf_link = "https://rvscollege.ac.in" + pdf_link
+
+        # Check last notice
+        if not os.path.exists("last_notice.txt"):
+            open("last_notice.txt", "w").close()
+
+        with open("last_notice.txt", "r") as f:
+            last_title = f.read()
+
+        if title != last_title:
+            pdf_data = requests.get(pdf_link).content
+            clean_title = title.replace("/", "-").replace(" ", "_")
+            file_name = f"{date}_{clean_title}.pdf"
+
+            with open(file_name, "wb") as f:
+                f.write(pdf_data)
+
+            send_time = datetime.now().strftime("%d-%m-%Y | %I:%M %p")
+            caption = (
+                f"📢 *New College Notice*\n\n"
+                f"📝 {title}\n"
+                f"📅 Notice Date: {date}\n"
+                f"⏰ Sent Time: {send_time}"
+            )
+
+            bot.send_document(
+                chat_id=CHAT_ID,
+                document=open(file_name, "rb"),
+                caption=caption,
+                parse_mode="Markdown"
+            )
+
+            with open("last_notice.txt", "w") as f:
+                f.write(title)
+
+            print("✅ Notice sent to Telegram")
+        else:
+            print("❌ No new notice")
+
     except Exception as e:
-        print("Telegram send failed:", e, file=sys.stderr)
+        print("⚠️ Error:", e)
 
-
-def check_notices():
-    last = load_last()
-    while True:
-        try:
-            now = get_notices()
-            new = [n for n in now if n not in last]
-            if new:
-                for text, link in new:
-                    msg = f"📢 New Notice:\n{text}\n🔗 {link}"
-                    send_telegram(msg)
-                save_last(now)
-                last = now
-        except Exception as e:
-            print("Error:", e, file=sys.stderr)
-        time.sleep(CHECK_INTERVAL)
-
-
-# === HANDLE /start COMMAND ===
-def listen_for_start():
-    offset = None
-    welcome_msg = (
-        "👋 Welcome to RVS Notice Bot!\n"
-        "Stay updated with the latest college news, events & announcements 🏫\n"
-        "You'll never miss an update again 💡\n"
-        "Sit back and relax — I've got you covered! 😄✨\n"
-        "koi v student tenson mat lo, sabka dhyan rakhunga! 😉"
-    )
-
-    while True:
-        try:
-            url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
-            params = {"timeout": 10, "offset": offset}
-            r = requests.get(url, params=params, timeout=15)
-            data = r.json()
-
-            if "result" in data:
-                for update in data["result"]:
-                    offset = update["update_id"] + 1
-                    message = update.get("message", {})
-                    text = message.get("text", "")
-
-                    if text == "/start":
-                        chat_id = message["chat"]["id"]
-                        send_telegram(welcome_msg)
-        except Exception as e:
-            print("Listener error:", e)
-        time.sleep(2)
-
-
-# === MAIN ===
-if __name__ == "__main__":
-    # run notice checker & /start listener together
-    threading.Thread(target=check_notices, daemon=True).start()
-    listen_for_start()
+# 🔁 Run every 5 minutes
+while True:
+    check_notice()
+    time.sleep(300)  # 300 seconds = 5 min
